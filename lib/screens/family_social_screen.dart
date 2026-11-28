@@ -468,7 +468,21 @@ class _FamilySocialScreenState extends State<FamilySocialScreen> {
             const SizedBox(height: 16),
 
             if (_selectedResult != null && hasMessage) ...[
-              const SizedBox(height: 12),
+              _PrimaryButton(
+                icon: Icons.ios_share_rounded,
+                label: 'Share with Family',
+                onPressed: () {
+                  _shareMessage(context).then((shared) {
+                    if (shared && mounted) {
+                      _showShareDialog('Shared with Family.');
+                    }
+                  });
+                },
+              ),
+              const SizedBox(height: 16),
+            ],
+
+            if (_selectedResult != null && hasMessage) ...[
               FigmaGlassButton(
                 onPressed: _openChat,
                 child: const _GlassLabel(
@@ -554,23 +568,15 @@ class _FamilySocialScreenState extends State<FamilySocialScreen> {
                 ),
             ],
 
-            const SizedBox(height: 28),
+            const SizedBox(height: 14),
 
-            _PrimaryButton(
-              icon: Icons.ios_share_rounded,
-              label: 'Share with Family',
-              onPressed: () {
-                if (!hasMessage) {
-                  _showSnack('Select a scanned message to share.');
-                  return;
-                }
-                _shareMessage(context).then((shared) {
-                  if (shared && mounted) {
-                    _showShareDialog('Shared with Family.');
-                  }
-                });
-              },
-            ),
+            if (!hasMessage) ...[
+              _PrimaryButton(
+                icon: Icons.ios_share_rounded,
+                label: 'Share with Family',
+                onPressed: _showMessageRequiredDialog,
+              ),
+            ],
 
             const SizedBox(height: 14),
 
@@ -990,20 +996,7 @@ class _ScanCard extends StatelessWidget {
                               color: Color(0xFF159BD3),
                             ),
                           ),
-                          if (hasMessage) ...[
-                            const SizedBox(height: 10),
-                            Text(
-                              '“${message.trim()}”',
-                              textAlign: TextAlign.center,
-                              maxLines: 6,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: AppTypography.caption,
-                                height: 1.3,
-                                color: AppColors.text,
-                              ),
-                            ),
-                          ],
+
                           const SizedBox(height: 14),
                           Align(
                             alignment: Alignment.centerRight,
