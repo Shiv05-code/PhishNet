@@ -888,6 +888,9 @@ class _ScanCard extends StatelessWidget {
     final dateLabel = receivedAt == null
         ? 'Date unavailable'
         : 'Received ${formatReceivedAt(receivedAt!)}';
+    final displayedTitle = score == null && hasMessage
+        ? '“${message.trim()}”'
+        : scanTitle;
 
     return Container(
       padding: const EdgeInsets.fromLTRB(14, 20, 12, 14),
@@ -988,7 +991,7 @@ class _ScanCard extends StatelessWidget {
                       child: Column(
                         children: [
                           Text(
-                            scanTitle,
+                            displayedTitle,
                             textAlign: TextAlign.center,
                             style: const TextStyle(
                               fontSize: 20,
