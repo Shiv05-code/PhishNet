@@ -547,12 +547,18 @@ class _FamilySocialScreenState extends State<FamilySocialScreen> {
                       const TextSpan(text: 'You’ve reached '),
                       TextSpan(
                         text: '$trustedContactsLimit favorites',
-                        style: const TextStyle(fontWeight: FontWeight.w700, color: AppColors.text),
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.text,
+                        ),
                       ),
                       const TextSpan(text: '. Remove '),
                       const TextSpan(
                         text: 'one',
-                        style: TextStyle(fontWeight: FontWeight.w700, color: AppColors.text),
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.text,
+                        ),
                       ),
                       const TextSpan(text: ' to add another.'),
                     ],
