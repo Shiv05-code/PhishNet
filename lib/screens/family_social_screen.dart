@@ -335,7 +335,19 @@ class _FamilySocialScreenState extends State<FamilySocialScreen> {
   /// Opens Messages to the contact's number with the scan filled in. The
   /// row shows as sent after the user taps Send, until the scan changes.
   Future<void> _messageContact(TrustedContact contact) async {
+    if (_selectedResult == null || _selectedMessage.trim().isEmpty) {
+      _showMessageRequiredDialog();
+      return;
+    }
     final phone = contact.phone;
+
+    if (_selectedResult == null || _selectedMessage.trim().isEmpty) {
+      _showSnack(
+        'No message selected. Please go to Choose Message to choose a message, then share the analysis with family.',
+      );
+      return;
+    }
+
     if (phone == null) return;
 
     final body = buildFamilyShareText(
@@ -369,6 +381,25 @@ class _FamilySocialScreenState extends State<FamilySocialScreen> {
         iconColor: AppColors.accentGreen,
         title: text,
         message: 'Your scan has been shared.',
+        actions: [
+          AppDialogButton(
+            label: 'OK',
+            onPressed: () => Navigator.of(dialogContext).pop(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showMessageRequiredDialog() {
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AppDialog(
+        icon: Icons.info_outline,
+        iconColor: AppColors.primaryBlue,
+        title: 'No message selected',
+        message:
+            'Please go to Choose Message to select a message, then share the analysis with family.',
         actions: [
           AppDialogButton(
             label: 'OK',
@@ -426,14 +457,32 @@ class _FamilySocialScreenState extends State<FamilySocialScreen> {
 
             FigmaGlassButton(
               onPressed: _chooseMessage,
-              child: const _GlassLabel(
+              child: _GlassLabel(
                 icon: Icons.swap_horiz_rounded,
-                text: 'Switch Message',
+                text: _selectedResult == null
+                    ? 'Choose Message'
+                    : 'Switch Message',
               ),
             ),
 
+            const SizedBox(height: 16),
+
             if (_selectedResult != null && hasMessage) ...[
-              const SizedBox(height: 12),
+              _PrimaryButton(
+                icon: Icons.ios_share_rounded,
+                label: 'Share with Family',
+                onPressed: () {
+                  _shareMessage(context).then((shared) {
+                    if (shared && mounted) {
+                      _showShareDialog('Shared with Family.');
+                    }
+                  });
+                },
+              ),
+              const SizedBox(height: 16),
+            ],
+
+            if (_selectedResult != null && hasMessage) ...[
               FigmaGlassButton(
                 onPressed: _openChat,
                 child: const _GlassLabel(
@@ -519,23 +568,15 @@ class _FamilySocialScreenState extends State<FamilySocialScreen> {
                 ),
             ],
 
-            const SizedBox(height: 28),
+            const SizedBox(height: 14),
 
-            _PrimaryButton(
-              icon: Icons.ios_share_rounded,
-              label: 'Share with Family',
-              onPressed: () {
-                if (!hasMessage) {
-                  _showSnack('Select a scanned message to share.');
-                  return;
-                }
-                _shareMessage(context).then((shared) {
-                  if (shared && mounted) {
-                    _showShareDialog('Shared with Family.');
-                  }
-                });
-              },
-            ),
+            if (!hasMessage) ...[
+              _PrimaryButton(
+                icon: Icons.ios_share_rounded,
+                label: 'Share with Family',
+                onPressed: _showMessageRequiredDialog,
+              ),
+            ],
 
             const SizedBox(height: 14),
 
@@ -625,7 +666,7 @@ class _FamilySocialScreenState extends State<FamilySocialScreen> {
                 contact: contact,
                 isFirst: index == 0,
                 isLast: index == _contacts.length - 1,
-                canMessage: hasMessage && contact.phone != null,
+                canMessage: contact.phone != null,
                 showSent: _sharedContactId == contact.id,
                 onMessage: () => _messageContact(contact),
                 onMoveUp: () => _moveContact(index, -1),
@@ -847,6 +888,9 @@ class _ScanCard extends StatelessWidget {
     final dateLabel = receivedAt == null
         ? 'Date unavailable'
         : 'Received ${formatReceivedAt(receivedAt!)}';
+    final displayedTitle = score == null && hasMessage
+        ? '“${message.trim()}”'
+        : scanTitle;
 
     return Container(
       padding: const EdgeInsets.fromLTRB(14, 20, 12, 14),
@@ -947,7 +991,7 @@ class _ScanCard extends StatelessWidget {
                       child: Column(
                         children: [
                           Text(
-                            scanTitle,
+                            displayedTitle,
                             textAlign: TextAlign.center,
                             style: const TextStyle(
                               fontSize: 20,
@@ -955,20 +999,7 @@ class _ScanCard extends StatelessWidget {
                               color: Color(0xFF159BD3),
                             ),
                           ),
-                          if (hasMessage) ...[
-                            const SizedBox(height: 10),
-                            Text(
-                              '“${message.trim()}”',
-                              textAlign: TextAlign.center,
-                              maxLines: 6,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: AppTypography.caption,
-                                height: 1.3,
-                                color: AppColors.text,
-                              ),
-                            ),
-                          ],
+
                           const SizedBox(height: 14),
                           Align(
                             alignment: Alignment.centerRight,
@@ -1412,7 +1443,10 @@ class _ContactRow extends StatelessWidget {
             ),
           ),
           TextButton.icon(
-            onPressed: canMessage ? onMessage : null,
+            onPressed: contact.phone == null ? null : onMessage,
+            style: TextButton.styleFrom(
+              foregroundColor: canMessage ? _actionBlue : Colors.grey,
+            ),
             icon: Icon(
               showSent ? Icons.check : Icons.chat_bubble_outline,
               size: 18,
