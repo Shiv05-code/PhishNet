@@ -541,7 +541,7 @@ class _FamilySocialScreenState extends State<FamilySocialScreen> {
                   TextSpan(
                     style: const TextStyle(
                       fontSize: AppTypography.caption,
-                      color: AppColors.muted,
+                      color: Color.fromARGB(155, 113, 128, 138),
                     ),
                     children: [
                       const TextSpan(text: 'You’ve reached '),
