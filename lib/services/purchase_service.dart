@@ -16,6 +16,9 @@ class PurchaseService {
   final InAppPurchase _iap = InAppPurchase.instance;
 
   StreamSubscription<List<PurchaseDetails>>? _purchaseSubscription;
+  final Set<String> _processingTransactions = {};
+  void Function()? _onChanged;
+  Future<bool> Function(PurchaseDetails)? _onVerifiedPurchase;
 
   List<ProductDetails> products = [];
 
@@ -25,8 +28,11 @@ class PurchaseService {
 
   Future<void> initialize({
     required void Function() onChanged,
-    required Future<void> Function(PurchaseDetails purchase) onVerifiedPurchase,
+    required Future<bool> Function(PurchaseDetails purchase) onVerifiedPurchase,
   }) async {
+    _onChanged = onChanged;
+    _onVerifiedPurchase = onVerifiedPurchase;
+
     try {
       storeAvailable = await _iap.isAvailable();
     } catch (e) {
@@ -35,7 +41,7 @@ class PurchaseService {
 
     if (!storeAvailable) {
       errorMessage = 'The App Store is currently unavailable.';
-      onChanged();
+      _onChanged?.call();
       return;
     }
 
@@ -44,20 +50,26 @@ class PurchaseService {
         for (final purchase in purchases) {
           await _handlePurchase(
             purchase,
-            onChanged: onChanged,
-            onVerifiedPurchase: onVerifiedPurchase,
+            onChanged: () => _onChanged?.call(),
+            onVerifiedPurchase: (purchase) async {
+              final callback = _onVerifiedPurchase;
+
+              if (callback == null) return false;
+
+              return await callback(purchase);
+            },
           );
         }
       },
       onError: (error) {
-        purchasePending = false;
-        errorMessage = error.toString();
-        onChanged();
+        purchasePending = _processingTransactions.isNotEmpty;
+        errorMessage = 'Unable to process App Store updates.';
+        _onChanged?.call();
       },
     );
 
     await loadProducts();
-    onChanged();
+    _onChanged?.call();
   }
 
   Future<void> loadProducts() async {
@@ -87,18 +99,31 @@ class PurchaseService {
   }
 
   Future<void> purchase(ProductDetails product) async {
+    if (purchasePending) return;
+
+    purchasePending = true;
     errorMessage = null;
 
-    // Retrieve the account token from the authenticated AWS backend.
-    final appAccountToken = await AwsSubscriptionService.instance
-        .getAccountToken();
+    try {
+      final appAccountToken = await AwsSubscriptionService.instance
+          .getAccountToken();
 
-    final purchaseParam = PurchaseParam(
-      productDetails: product,
-      applicationUserName: appAccountToken,
-    );
+      final purchaseParam = PurchaseParam(
+        productDetails: product,
+        applicationUserName: appAccountToken,
+      );
 
-    await _iap.buyNonConsumable(purchaseParam: purchaseParam);
+      final started = await _iap.buyNonConsumable(purchaseParam: purchaseParam);
+
+      if (!started) {
+        throw StateError('StoreKit could not start the purchase.');
+      }
+
+      debugPrint('STOREKIT: Purchase started for ${product.id}');
+    } catch (_) {
+      purchasePending = _processingTransactions.isNotEmpty;
+      rethrow;
+    }
   }
 
   Future<void> restorePurchases() async {
@@ -109,7 +134,7 @@ class PurchaseService {
   Future<void> _handlePurchase(
     PurchaseDetails purchase, {
     required void Function() onChanged,
-    required Future<void> Function(PurchaseDetails purchase) onVerifiedPurchase,
+    required Future<bool> Function(PurchaseDetails purchase) onVerifiedPurchase,
   }) async {
     switch (purchase.status) {
       case PurchaseStatus.pending:
@@ -121,33 +146,56 @@ class PurchaseService {
         errorMessage = purchase.error?.message ?? 'Purchase failed.';
         break;
 
-      case PurchaseStatus.purchased:
-      case PurchaseStatus.restored:
-        purchasePending = false;
-
-        // TODO: Replace with secure backend verification.
-        await onVerifiedPurchase(purchase);
-        break;
-
       case PurchaseStatus.canceled:
         purchasePending = false;
         break;
-    } // Closes the switch statement
 
-    if (purchase.pendingCompletePurchase) {
-      try {
-        await _iap.completePurchase(purchase);
-        debugPrint('STOREKIT: Transaction completion succeeded');
-      } catch (e, stackTrace) {
-        debugPrint('STOREKIT COMPLETE ERROR: $e');
-        debugPrintStack(stackTrace: stackTrace);
+      case PurchaseStatus.purchased:
+      case PurchaseStatus.restored:
+        final transactionId = purchase.purchaseID;
 
-        errorMessage = 'Purchase processing could not be completed.';
-      }
+        if (transactionId == null ||
+            !RegExp(r'^[0-9]{1,30}$').hasMatch(transactionId)) {
+          purchasePending = false;
+          errorMessage = 'Missing or invalid transaction information.';
+          break;
+        }
+
+        if (!_processingTransactions.add(transactionId)) {
+          return;
+        }
+
+        purchasePending = true;
+        errorMessage = null;
+        onChanged();
+
+        try {
+          final verified = await onVerifiedPurchase(purchase);
+
+          if (!verified) {
+            errorMessage = 'Purchase verification failed. Please try again.';
+            break;
+          }
+
+          if (purchase.pendingCompletePurchase) {
+            await _iap.completePurchase(purchase);
+
+            debugPrint('STOREKIT: Transaction completion succeeded');
+          }
+        } catch (e) {
+          debugPrint('PURCHASE PROCESSING ERROR: ${e.runtimeType}');
+
+          errorMessage = 'Purchase processing could not be completed.';
+        } finally {
+          _processingTransactions.remove(transactionId);
+          purchasePending = _processingTransactions.isNotEmpty;
+        }
+
+        break;
     }
 
     onChanged();
-  } // Closes _handlePurchase
+  }
 
   Future<void> dispose() async {
     await _purchaseSubscription?.cancel();

@@ -122,7 +122,7 @@ class _PaymentPlanScreenState extends State<PaymentPlanScreen> {
     }
   }
 
-  Future<void> _handleVerifiedPurchase(PurchaseDetails purchase) async {
+  Future<bool> _handleVerifiedPurchase(PurchaseDetails purchase) async {
     final transactionId = purchase.purchaseID;
 
     if (transactionId == null || transactionId.isEmpty) {
@@ -132,7 +132,8 @@ class _PaymentPlanScreenState extends State<PaymentPlanScreen> {
               'Unable to verify this purchase. Missing transaction ID.';
         });
       }
-      return;
+
+      return false;
     }
 
     try {
@@ -140,24 +141,28 @@ class _PaymentPlanScreenState extends State<PaymentPlanScreen> {
         transactionId,
       );
 
-      if (!mounted) return;
-
       final entitlementGranted = result['entitlementGranted'] == true;
 
-      setState(() {
-        _purchaseMessage = entitlementGranted
-            ? 'Subscription verified. Updating your plan...'
-            : 'Purchase received. Subscription activation is pending.';
-      });
+      if (mounted) {
+        setState(() {
+          _purchaseMessage = entitlementGranted
+              ? 'Subscription verified. Updating your plan...'
+              : 'Subscription verified. No active Plus entitlement.';
+        });
+      }
+
+      return true;
     } catch (e) {
       debugPrint('AWS SUBSCRIPTION VERIFICATION ERROR: ${e.runtimeType}');
 
-      if (!mounted) return;
+      if (mounted) {
+        setState(() {
+          _purchaseMessage =
+              'Unable to verify your subscription. Please try again.';
+        });
+      }
 
-      setState(() {
-        _purchaseMessage =
-            'Unable to verify your subscription. Please try again.';
-      });
+      return false;
     }
   }
 
@@ -218,19 +223,36 @@ class _PaymentPlanScreenState extends State<PaymentPlanScreen> {
 
   Future<void> _onPlusPressed() async {
     if (!_isLoggedIn) {
-      _goToSignup();
+      await _goToSignup();
       return;
     }
 
     final product = _selectedProduct;
+
     if (product == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Plans are still loading. Try again.')),
       );
       return;
     }
+
     if (_purchaseService.purchasePending) return;
-    await _purchaseService.purchase(product);
+
+    setState(() {
+      _purchaseMessage = 'Connecting to the App Store...';
+    });
+
+    try {
+      await _purchaseService.purchase(product);
+    } catch (e) {
+      debugPrint('PURCHASE START ERROR: ${e.runtimeType}');
+
+      if (!mounted) return;
+
+      setState(() {
+        _purchaseMessage = 'Unable to start your purchase. Please try again.';
+      });
+    }
   }
 
   @override
@@ -386,7 +408,20 @@ class _PaymentPlanScreenState extends State<PaymentPlanScreen> {
                 Center(
                   child: TextButton(
                     onPressed: () async {
-                      await _purchaseService.restorePurchases();
+                      if (_purchaseService.purchasePending) return;
+
+                      try {
+                        await _purchaseService.restorePurchases();
+                      } catch (e) {
+                        debugPrint('RESTORE PURCHASE ERROR: ${e.runtimeType}');
+
+                        if (!mounted) return;
+
+                        setState(() {
+                          _purchaseMessage =
+                              'Unable to restore purchases. Please try again.';
+                        });
+                      }
                     },
                     child: const Text('Restore Purchases'),
                   ),
