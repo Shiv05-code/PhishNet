@@ -11,6 +11,21 @@ enum StatsRange {
   final int days;
 }
 
+enum StatsSource {
+  both('All scans'),
+  monitored('Live Monitoring'),
+  manual('Manual scans');
+
+  const StatsSource(this.label);
+  final String label;
+
+  bool includes(SavedScan s) => switch (this) {
+    StatsSource.both => true,
+    StatsSource.monitored => s.monitored,
+    StatsSource.manual => !s.monitored,
+  };
+}
+
 class RangeStats {
   const RangeStats({
     required this.total,
@@ -32,13 +47,14 @@ class RangeStats {
 RangeStats computeRangeStats(
   List<SavedScan> scans,
   StatsRange range,
-  DateTime now,
-) {
+  DateTime now, {
+  StatsSource source = StatsSource.both,
+}) {
   final since = now.subtract(Duration(days: range.days));
   var high = 0, medium = 0, low = 0;
   for (final s in scans) {
     final at = s.createdAt;
-    if (at == null || at.isBefore(since)) continue;
+    if (at == null || at.isBefore(since) || !source.includes(s)) continue;
     switch (s.result.riskLevel) {
       case 'high':
         high++;
