@@ -39,7 +39,7 @@ void main() {
       );
       expect(
         SubscriptionService.isActivePlus(_sub(environment: 'sandbox')),
-        isFalse,
+        const bool.fromEnvironment('ALLOW_APPLE_SANDBOX'),
       );
     });
   });
