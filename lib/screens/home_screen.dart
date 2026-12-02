@@ -111,7 +111,8 @@ class _HomeScreenState extends State<HomeScreen>
   ScanService? _ownedService;
   HomeStats _stats = HomeStats.empty;
   StatsRange _range = StatsRange.week;
-  RangeStats? _rangeStats;
+  StatsSource _source = StatsSource.both;
+  List<SavedScan>? _history; // null until History loads, or if loading failed
 
   // Live Monitoring state comes from the backend, never from local prefs.
   final MonitoringService _monitor = MonitoringService();
@@ -131,7 +132,7 @@ class _HomeScreenState extends State<HomeScreen>
     final key = _cacheKey();
     if (key != null) _stats = HomeStatsCache.peek(key) ?? HomeStats.empty;
     unawaited(_restoreStatsAndRefresh(key));
-    unawaited(_loadRangeStats(_range));
+    unawaited(_loadHistory());
     _autoRefresh = Timer.periodic(
       const Duration(minutes: 2),
       (_) => _loadStats(force: true),
@@ -141,7 +142,7 @@ class _HomeScreenState extends State<HomeScreen>
     _alertSub = PushService.alerts.listen((_) {
       if (mounted) {
         _loadStats(force: true);
-        unawaited(_loadRangeStats(_range));
+        unawaited(_loadHistory());
       }
     });
   }
@@ -370,29 +371,20 @@ class _HomeScreenState extends State<HomeScreen>
     }
   }
 
-  Future<void> _selectRange(StatsRange r) async {
-    setState(() {
-      _range = r;
-      _rangeStats = null;
-    });
-    await _loadRangeStats(r);
+  void _selectRange(StatsRange r) {
+    setState(() => _range = r);
+    if (_history == null) unawaited(_loadHistory());
   }
 
-  /// Counts Live Monitoring scans from History for the chosen range.
-  Future<void> _loadRangeStats(StatsRange r) async {
+  /// Loads every saved scan. The cards filter them by range and source.
+  Future<void> _loadHistory() async {
     try {
       final service = widget.scanService ?? (_ownedService ??= ScanService());
       final history = await service.getScanHistory();
-      if (!mounted || _range != r) return;
-      setState(
-        () => _rangeStats = computeRangeStats(
-          history.where((s) => s.monitored).toList(),
-          r,
-          DateTime.now(),
-        ),
-      );
+      if (!mounted) return;
+      setState(() => _history = history);
     } catch (error) {
-      debugPrint('Range stats failed: $error');
+      debugPrint('History for stats failed: $error');
     }
   }
 
@@ -441,7 +433,11 @@ class _HomeScreenState extends State<HomeScreen>
     final now = DateTime.now();
     final stats = _stats;
     final hasAnyScans = stats.lastCheckedAt != null || stats.weekTotal > 0;
-    final view = _rangeStats;
+    final source = _isPlus ? _source : StatsSource.manual;
+    final history = _history;
+    final view = history == null
+        ? null
+        : computeRangeStats(history, _range, now, source: source);
     String show(int? v, {String suffix = ''}) => v == null ? '-' : '$v$suffix';
     // Attention alerts are Plus-only: non-Plus users never see the flagged count.
     final hasAttention = _isPlus && stats.attention48h > 0;
@@ -481,7 +477,7 @@ class _HomeScreenState extends State<HomeScreen>
           color: AppColors.primaryBlue,
           onRefresh: () async {
             await _loadStats(force: true);
-            await _loadRangeStats(_range);
+            await _loadHistory();
           },
           child: ListView(
             physics: const AlwaysScrollableScrollPhysics(),
@@ -582,32 +578,26 @@ class _HomeScreenState extends State<HomeScreen>
               _Reveal(
                 animation: _enter,
                 start: 0.35,
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.72),
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: DropdownButtonHideUnderline(
-                      child: DropdownButton<StatsRange>(
-                        value: _range,
-                        borderRadius: BorderRadius.circular(14),
-                        style: const TextStyle(
-                          fontSize: AppTypography.label,
-                          color: AppColors.text,
-                        ),
-                        items: [
-                          for (final r in StatsRange.values)
-                            DropdownMenuItem(value: r, child: Text(r.label)),
-                        ],
-                        onChanged: (r) {
-                          if (r != null) _selectRange(r);
-                        },
+                child: Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: 10,
+                  runSpacing: 8,
+                  children: [
+                    if (_isPlus) ...[
+                      _PillDropdown<StatsSource>(
+                        value: _source,
+                        items: StatsSource.values,
+                        labelOf: (s) => s.label,
+                        onChanged: (s) => setState(() => _source = s),
                       ),
+                    ],
+                    _PillDropdown<StatsRange>(
+                      value: _range,
+                      items: StatsRange.values,
+                      labelOf: (r) => r.label,
+                      onChanged: _selectRange,
                     ),
-                  ),
+                  ],
                 ),
               ),
               const SizedBox(height: 10),
@@ -1292,6 +1282,49 @@ class _StatCard extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Rounded dropdown used for the Home stats filters.
+class _PillDropdown<T> extends StatelessWidget {
+  const _PillDropdown({
+    required this.value,
+    required this.items,
+    required this.labelOf,
+    required this.onChanged,
+  });
+
+  final T value;
+  final List<T> items;
+  final String Function(T) labelOf;
+  final ValueChanged<T> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.72),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<T>(
+          value: value,
+          borderRadius: BorderRadius.circular(14),
+          style: const TextStyle(
+            fontSize: AppTypography.label,
+            color: AppColors.text,
+          ),
+          items: [
+            for (final item in items)
+              DropdownMenuItem(value: item, child: Text(labelOf(item))),
+          ],
+          onChanged: (v) {
+            if (v != null) onChanged(v);
+          },
+        ),
       ),
     );
   }
