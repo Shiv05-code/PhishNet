@@ -25,6 +25,7 @@ class PaymentPlanScreen extends StatefulWidget {
 class _PaymentPlanScreenState extends State<PaymentPlanScreen> {
   bool _yearly = false;
   bool _hasPlus = false;
+  String? _activeProductId;
   StreamSubscription<Map<String, dynamic>?>? _plusListener;
   final PurchaseService _purchaseService = PurchaseService.instance;
 
@@ -58,6 +59,7 @@ class _PaymentPlanScreenState extends State<PaymentPlanScreen> {
             final status = subscription?['status'];
             final environment = subscription?['environment'];
             final expiresAt = subscription?['expiresAt'];
+            final productId = subscription?['productId'];
 
             const useEmulators = bool.fromEnvironment(
               'USE_FIREBASE_EMULATORS',
@@ -82,6 +84,16 @@ class _PaymentPlanScreenState extends State<PaymentPlanScreen> {
 
             setState(() {
               _hasPlus = hasPlus;
+
+              _activeProductId = hasPlus && productId is String
+                  ? productId
+                  : null;
+
+              if (_activeProductId == PurchaseService.monthlyProductId) {
+                _yearly = false;
+              } else if (_activeProductId == PurchaseService.yearlyProductId) {
+                _yearly = true;
+              }
             });
 
             debugPrint('SUBSCRIPTION UPDATE: Plan = $plan');
@@ -175,6 +187,11 @@ class _PaymentPlanScreenState extends State<PaymentPlanScreen> {
   }
 
   String get _plusPrice {
+    if (_hasPlus &&
+        _activeProductId != PurchaseService.monthlyProductId &&
+        _activeProductId != PurchaseService.yearlyProductId) {
+      return 'Active subscription';
+    }
     final product = _selectedProduct;
 
     if (product == null) {
@@ -361,10 +378,18 @@ class _PaymentPlanScreenState extends State<PaymentPlanScreen> {
                     );
                   },
                 ),
-              _BillingToggle(
-                yearly: _yearly,
-                onChanged: (value) => setState(() => _yearly = value),
-              ),
+              if (!_hasPlus ||
+                  _activeProductId == PurchaseService.monthlyProductId ||
+                  _activeProductId == PurchaseService.yearlyProductId)
+                _BillingToggle(
+                  yearly: _yearly,
+                  enabled: !_hasPlus,
+                  onChanged: (value) {
+                    if (_hasPlus) return;
+
+                    setState(() => _yearly = value);
+                  },
+                ),
               const SizedBox(height: 14),
               if (!_isLoggedIn) ...[
                 _PlanCard(
@@ -513,27 +538,38 @@ class _PlanIdentity extends StatelessWidget {
 
 class _BillingToggle extends StatelessWidget {
   final bool yearly;
+  final bool enabled;
   final ValueChanged<bool> onChanged;
 
-  const _BillingToggle({required this.yearly, required this.onChanged});
+  const _BillingToggle({
+    required this.yearly,
+    required this.onChanged,
+    this.enabled = true,
+  });
 
   @override
   Widget build(BuildContext context) {
     return Row(
       children: [
         Expanded(
-          child: _ToggleOption(
-            label: 'Monthly',
-            selected: !yearly,
-            onTap: () => onChanged(false),
+          child: Opacity(
+            opacity: enabled || !yearly ? 1.0 : 0.45,
+            child: _ToggleOption(
+              label: 'Monthly',
+              selected: !yearly,
+              onTap: enabled ? () => onChanged(false) : null,
+            ),
           ),
         ),
         const SizedBox(width: 8),
         Expanded(
-          child: _ToggleOption(
-            label: 'Yearly',
-            selected: yearly,
-            onTap: () => onChanged(true),
+          child: Opacity(
+            opacity: enabled || yearly ? 1.0 : 0.45,
+            child: _ToggleOption(
+              label: 'Yearly',
+              selected: yearly,
+              onTap: enabled ? () => onChanged(true) : null,
+            ),
           ),
         ),
         const SizedBox(width: 8),
@@ -562,7 +598,7 @@ class _BillingToggle extends StatelessWidget {
 class _ToggleOption extends StatelessWidget {
   final String label;
   final bool selected;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   const _ToggleOption({
     required this.label,
