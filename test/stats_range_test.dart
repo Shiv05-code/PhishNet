@@ -2,7 +2,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:phishnet_app/models/saved_scan.dart';
 import 'package:phishnet_app/models/stats_range.dart';
 
-SavedScan _scan(String id, String risk, DateTime? at) => SavedScan.fromJson({
+SavedScan _scan(
+  String id,
+  String risk,
+  DateTime? at, {
+  bool monitored = false,
+}) => SavedScan.fromJson({
   'id': id,
   'brief_description': 'Scan $id',
   'summary': 'Summary $id',
@@ -11,6 +16,7 @@ SavedScan _scan(String id, String risk, DateTime? at) => SavedScan.fromJson({
   'red_flags': [],
   'next_steps': [],
   'createdAt': at?.toUtc().toIso8601String(),
+  'monitored': monitored,
 });
 
 void main() {
@@ -53,5 +59,39 @@ void main() {
   test('no scans gives a zero scam rate', () {
     final s = computeRangeStats([], StatsRange.week, now);
     expect((s.total, s.scamRate), (0, 0));
+  });
+
+  group('source filter', () {
+    final recent = now.subtract(const Duration(days: 1));
+    final mixed = [
+      _scan('m1', 'high', recent, monitored: true),
+      _scan('m2', 'low', recent, monitored: true),
+      _scan('u1', 'high', recent),
+    ];
+
+    test('both counts manual and Live Monitoring scans', () {
+      final s = computeRangeStats(mixed, StatsRange.week, now);
+      expect((s.total, s.high, s.low), (3, 2, 1));
+    });
+
+    test('monitored counts only Live Monitoring scans', () {
+      final s = computeRangeStats(
+        mixed,
+        StatsRange.week,
+        now,
+        source: StatsSource.monitored,
+      );
+      expect((s.total, s.high, s.low), (2, 1, 1));
+    });
+
+    test('manual counts only scans checked in the app', () {
+      final s = computeRangeStats(
+        mixed,
+        StatsRange.week,
+        now,
+        source: StatsSource.manual,
+      );
+      expect((s.total, s.high, s.low), (1, 1, 0));
+    });
   });
 }
