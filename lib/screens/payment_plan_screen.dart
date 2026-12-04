@@ -14,6 +14,7 @@ import 'signup_screen.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'dart:async';
 import '../services/aws_subscription_service.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 class PaymentPlanScreen extends StatefulWidget {
   const PaymentPlanScreen({super.key});
@@ -60,6 +61,7 @@ class _PaymentPlanScreenState extends State<PaymentPlanScreen> {
             final environment = subscription?['environment'];
             final expiresAt = subscription?['expiresAt'];
             final productId = subscription?['productId'];
+            debugPrint('SUBSCRIPTION UPDATE: Product ID = $productId');
 
             const useEmulators = bool.fromEnvironment(
               'USE_FIREBASE_EMULATORS',
@@ -236,6 +238,29 @@ class _PaymentPlanScreenState extends State<PaymentPlanScreen> {
   String get _plusActionLabel {
     if (!_isLoggedIn) return 'Create an Account to Upgrade';
     return _yearly ? 'Start Plus Yearly' : 'Start Plus Monthly';
+  }
+
+  Future<void> _manageSubscription() async {
+    final uri = Uri.parse('https://apps.apple.com/account/subscriptions');
+
+    try {
+      final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+
+      if (!opened) {
+        throw StateError('Unable to open subscription settings.');
+      }
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Open Settings > Apple Account > Subscriptions '
+            'to manage your subscription.',
+          ),
+        ),
+      );
+    }
   }
 
   Future<void> _onPlusPressed() async {
@@ -427,6 +452,26 @@ class _PaymentPlanScreenState extends State<PaymentPlanScreen> {
                 actionLabel: _onPlus ? null : _plusActionLabel,
                 onAction: _onPlus ? null : _onPlusPressed,
               ),
+              if (_onPlus) ...[
+                const SizedBox(height: 16),
+                OutlinedButton(
+                  onPressed: _manageSubscription,
+                  child: const Text(
+                    'Manage Subscription / Cancel Auto-Renewal',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'Cancel future renewals through Apple. '
+                  'Your Plus access continues until your subscription expires.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: AppTypography.caption,
+                    color: AppColors.text,
+                  ),
+                ),
+              ],
+
               const SizedBox(height: 20),
 
               if (_isLoggedIn)
