@@ -28,6 +28,8 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>PhishNet uses the camera to read suspicious messages.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>PhishNet accesses contacts only when the user chooses to share contact information for scam detection and communication features.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>PhishNet uses photos to read suspicious messages.</string>
 	<key>UIApplicationSceneManifest</key>

@@ -135,8 +135,27 @@ class SubscriptionService {
 
   // Check whether the user has an active Plus subscription.
   Future<bool> hasPlusAccess() async {
+    final user = _auth.currentUser;
+
+    if (user == null) return false;
+
     final subscription = await getSubscription();
-    return isActivePlus(subscription);
+
+    if (_auth.currentUser?.uid != user.uid) return false;
+
+    if (isActivePlus(subscription)) {
+      return true;
+    }
+
+    if (allowSandboxSubscriptions) {
+      final snapshot = await _sandboxSubscriptionRef.get();
+
+      if (_auth.currentUser?.uid != user.uid) return false;
+
+      return isActivePlus(snapshot.data());
+    }
+
+    return false;
   }
 
   /// The one place that decides whether a subscription record is active Plus.
@@ -152,8 +171,8 @@ class SubscriptionService {
     final environment = data['environment'];
     final validEnvironment =
         environment == 'production' ||
-        (kDebugMode && useEmulators && environment == 'local_test');
-
+        (kDebugMode && useEmulators && environment == 'local_test') ||
+        (allowSandboxSubscriptions && environment == 'sandbox');
     final expiresAt = data['expiresAt'];
     if (expiresAt is! Timestamp) return false;
 
