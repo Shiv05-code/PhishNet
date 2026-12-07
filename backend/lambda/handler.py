@@ -7,6 +7,7 @@ Actions (JSON body):
   {"text": "..."}               scan a message (default)
   {"action": "chat", ...}       ask a follow-up question about a scan
   {"action": "scan_home"}       Home screen counts and recent high-risk scans
+  {"action": "scan_stats", ...} counts for the Home cards by range and source
   {"action": "delete_account"}  anonymize scans and delete the account
 
 Free accounts, including guests, get FREE_DAILY_LIMIT scans and chat questions
@@ -1274,6 +1275,50 @@ def _get_home_stats(uid):
     return _build_home_stats(day_docs, recent_scans, last_checked, MOCK)
 
 
+STATS_RANGE_DAYS = {"week": 7, "month": 30, "year": 365}
+STATS_SOURCES = ("both", "monitored", "manual")
+MONITOR_SOURCE = "gmail_monitor"
+
+
+def _get_scan_stats(uid, range_name, source, now=None):
+    """Count the user's scans in a time range by risk level.
+
+    source: "both", "monitored" (Live Monitoring) or "manual". Reads only the
+    risk_level and source fields, so it stays light even for many scans.
+    """
+    now = now or datetime.now(timezone.utc)
+    since = now - timedelta(days=STATS_RANGE_DAYS[range_name])
+    db = firestore.client()
+    query = (
+        db.collection("users")
+        .document(uid)
+        .collection("scans")
+        .where("createdAt", ">=", since)
+        .select(["risk_level", "source"])
+    )
+
+    counts = {key: 0 for key in RISK_KEYS}
+    for scan in query.stream():
+        data = scan.to_dict() or {}
+        monitored = data.get("source") == MONITOR_SOURCE
+        if source == "monitored" and not monitored:
+            continue
+        if source == "manual" and monitored:
+            continue
+        level = data.get("risk_level")
+        if level in counts:
+            counts[level] += 1
+
+    return {
+        "range": range_name,
+        "source": source,
+        "total": sum(counts.values()),
+        "high": counts["high"],
+        "medium": counts["medium"],
+        "low": counts["low"],
+    }
+
+
 def handler(event, context):
     try:
         secrets = _init()
@@ -1299,6 +1344,7 @@ def handler(event, context):
         if is_anonymous and payload.get("action") in (
             "scan_history",
             "scan_home",
+            "scan_stats",
             "mark_reviewed",
             "delete_account",
         ):
@@ -1384,6 +1430,25 @@ def handler(event, context):
                 return _resp(200, _get_home_stats(uid))
             except Exception as e:
                 print(f"home stats error: {type(e).__name__}")
+                return _resp(
+                    503,
+                    {"error": "history_unavailable", "retryable": True},
+                )
+
+        if payload.get("action") == "scan_stats":
+            range_name = payload.get("range")
+            source = payload.get("source", "both")
+            if range_name not in STATS_RANGE_DAYS or source not in STATS_SOURCES:
+                return _resp(400, {"error": "invalid_stats_request"})
+            if not _db_ready:
+                return _resp(
+                    503,
+                    {"error": "history_unavailable", "retryable": True},
+                )
+            try:
+                return _resp(200, _get_scan_stats(uid, range_name, source))
+            except Exception as e:
+                print(f"scan stats error: {type(e).__name__}")
                 return _resp(
                     503,
                     {"error": "history_unavailable", "retryable": True},
