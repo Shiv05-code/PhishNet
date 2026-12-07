@@ -5,7 +5,7 @@ import 'dart:async';
 
 class SubscriptionService {
   static const bool allowSandboxSubscriptions =
-      kDebugMode &&
+      (kDebugMode || kProfileMode) &&
       bool.fromEnvironment('ALLOW_APPLE_SANDBOX', defaultValue: false);
   SubscriptionService._();
 
