@@ -1,8 +1,19 @@
 
-const { SecretsManagerClient, GetSecretValueCommand } =
-  require("@aws-sdk/client-secrets-manager");
+const {
+  SecretsManagerClient,
+  GetSecretValueCommand,
+} = require("@aws-sdk/client-secrets-manager");
 
-const admin = require("firebase-admin");
+const {
+  initializeApp,
+  getApps,
+  getApp,
+  cert,
+} = require("firebase-admin/app");
+
+const { getAuth } = require("firebase-admin/auth");
+const { getFirestore: getAdminFirestore } =
+  require("firebase-admin/firestore");
 
 const secretsClient = new SecretsManagerClient({
   region: process.env.AWS_REGION || "us-east-2",
@@ -11,12 +22,26 @@ const secretsClient = new SecretsManagerClient({
 let initializationPromise;
 
 async function initializeFirebase() {
-  if (admin.apps.length > 0) {
-    return admin;
-  }
-
   if (!initializationPromise) {
     initializationPromise = (async () => {
+      const expectedProject = process.env.FIREBASE_PROJECT_ID;
+
+      if (!expectedProject) {
+        throw new Error("FIREBASE_PROJECT_ID is not configured");
+      }
+
+      const existingApp = getApps().find(
+        (app) => app.name === "[DEFAULT]"
+      );
+
+      if (existingApp) {
+        if (existingApp.options.projectId !== expectedProject) {
+          throw new Error("Firebase project mismatch");
+        }
+
+        return getApp();
+      }
+
       const secretId = process.env.FIREBASE_SECRET_ID;
 
       if (!secretId) {
@@ -51,23 +76,14 @@ async function initializeFirebase() {
         throw new Error("Invalid Firebase service account");
       }
 
-      const expectedProject = process.env.FIREBASE_PROJECT_ID;
-
-      if (
-        !expectedProject ||
-        serviceAccount.project_id !== expectedProject
-      ) {
+      if (serviceAccount.project_id !== expectedProject) {
         throw new Error("Firebase project mismatch");
       }
 
-      if (admin.apps.length === 0) {
-        admin.initializeApp({
-          credential: admin.credential.cert(serviceAccount),
-          projectId: expectedProject,
-        });
-      }
-
-      return admin;
+      return initializeApp({
+        credential: cert(serviceAccount),
+        projectId: expectedProject,
+      });
     })().catch((error) => {
       initializationPromise = undefined;
       throw error;
@@ -82,18 +98,19 @@ async function verifyFirebaseUser(idToken) {
     throw new Error("Missing Firebase ID token");
   }
 
-  const firebase = await initializeFirebase();
+  const app = await initializeFirebase();
 
-  const decodedToken = await firebase
-    .auth()
-    .verifyIdToken(idToken, true);
+  const decodedToken = await getAuth(app).verifyIdToken(
+    idToken,
+    true
+  );
 
   return decodedToken.uid;
 }
 
 async function getFirestore() {
-  const firebase = await initializeFirebase();
-  return firebase.firestore();
+  const app = await initializeFirebase();
+  return getAdminFirestore(app);
 }
 
 module.exports = {
