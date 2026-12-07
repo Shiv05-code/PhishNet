@@ -1,9 +1,11 @@
 import 'dart:math';
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:phishnet_app/widgets/auth_widgets.dart';
 import '../models/scan_result.dart';
+import '../models/saved_scan.dart';
 import '../widgets/app_drawer.dart';
 import '../widgets/source_badge.dart';
 import '../widgets/figma_app_bar.dart';
@@ -12,7 +14,10 @@ import '../theme/app_typography.dart';
 import 'app_colors.dart';
 import 'family_social_screen.dart';
 import 'ai_chat_screen.dart';
+import 'capture_screen.dart';
 import '../services/chat_service.dart';
+import '../services/scan_service.dart';
+import '../services/subscription_service.dart';
 import '../widgets/guest_prompt.dart';
 
 class ResultsScreen extends StatefulWidget {
@@ -28,6 +33,9 @@ class ResultsScreen extends StatefulWidget {
   /// a short description and not the original message.
   final ChatScanContext? chatScan;
 
+  /// Used to load the latest scan when none is passed in. Tests can fake it.
+  final ScanService? scanService;
+
   const ResultsScreen({
     super.key,
     this.isGuest = false,
@@ -36,6 +44,7 @@ class ResultsScreen extends StatefulWidget {
     this.analysis,
     this.monitored,
     this.chatScan,
+    this.scanService,
   });
 
   static const _sample = ScanResult(
@@ -73,13 +82,26 @@ class _ResultsScreenState extends State<ResultsScreen>
   ScanResult? _resolvedResult;
   Object? _analysisError;
 
+  SavedScan? _latest;
+  bool _latestLoading = false;
+  bool _latestFailed = false;
+  bool _isPlus = false;
+  ScanService? _service;
+  bool _ownsService = false;
+  StreamSubscription<dynamic>? _plusSub;
+
+  bool get _wantsLatest => widget.result == null && widget.analysis == null;
+
+  /// True while there is no real scan to show yet (loading, empty or failed).
+  bool get _noScanYet => _wantsLatest && _latest == null;
+
   @override
   void initState() {
     super.initState();
     _controller = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 3000),
-    )..forward();
+    );
     _controller.addListener(_hapticWhenScored);
     _headline = _interval(0.0, 0.2);
     _summaryText = _interval(0.1, 0.45, curve: Curves.linear);
@@ -92,6 +114,70 @@ class _ResultsScreenState extends State<ResultsScreen>
 
     if (widget.analysis != null) {
       _loadAnalysis();
+    }
+    if (_wantsLatest) {
+      // Guests have no saved scans, so they go straight to the empty state.
+      if (!widget.isGuest) {
+        _ownsService = widget.scanService == null;
+        _service = widget.scanService ?? ScanService();
+        _latestLoading = true;
+        _listenForPlus();
+        unawaited(_loadLatest());
+      }
+    } else {
+      _controller.forward();
+    }
+  }
+
+  /// Plus status decides whether the Live Monitoring / Manual badge shows.
+  /// Failing to read it (for example, no Firebase in tests) keeps it hidden.
+  void _listenForPlus() {
+    try {
+      _plusSub = SubscriptionService.instance
+          .watchEffectiveSubscription()
+          .listen((data) {
+            final isPlus = SubscriptionService.isActivePlus(data);
+            if (mounted && isPlus != _isPlus) setState(() => _isPlus = isPlus);
+          }, onError: (_) {});
+    } catch (_) {
+      // Keep the badge hidden.
+    }
+  }
+
+  Future<void> _loadLatest() async {
+    try {
+      final scans = await _service!.getScanHistory();
+      if (!mounted) return;
+      setState(() {
+        _latest = scans.isEmpty ? null : scans.first;
+        _latestLoading = false;
+        _latestFailed = false;
+      });
+      if (_latest != null) _playReveal();
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _latestLoading = false;
+        _latestFailed = true;
+      });
+    }
+  }
+
+  void _retryLatest() {
+    setState(() {
+      _latestLoading = true;
+      _latestFailed = false;
+    });
+    unawaited(_loadLatest());
+  }
+
+  /// Plays the reveal once a scan has loaded, or jumps to the end when the
+  /// device asks for reduced motion.
+  void _playReveal() {
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _controller.value = 1;
+    } else {
+      _controller.forward(from: 0);
     }
   }
 
@@ -133,29 +219,43 @@ class _ResultsScreenState extends State<ResultsScreen>
 
   @override
   void dispose() {
+    _plusSub?.cancel();
+    if (_ownsService) _service?.dispose();
     _controller.dispose();
     super.dispose();
   }
 
   ScanResult get _r =>
-      _resolvedResult ?? widget.result ?? ResultsScreen._sample;
+      _resolvedResult ??
+      widget.result ??
+      _latest?.result ??
+      ResultsScreen._sample;
+
+  bool? get _monitored {
+    final latest = _latest;
+    if (latest != null) return _isPlus ? latest.monitored : null;
+    return widget.monitored;
+  }
 
   /// Opens AI Chat about this scan. Only a real scan is handed to Chat, not
   /// the sample shown before one exists.
   void _openChat() {
     final result = widget.result;
     final message = widget.message.trim();
+    final latest = _latest;
     final scan =
         widget.chatScan ??
-        (result == null || message.isEmpty
-            ? null
-            : ChatScanContext.fromResult(message, result));
+        (latest != null
+            ? ChatScanContext.fromSaved(latest)
+            : (result == null || message.isEmpty
+                  ? null
+                  : ChatScanContext.fromResult(message, result)));
     Navigator.of(context).push(fadeRoute(AiChatScreen(scan: scan)));
   }
 
   /// A light haptic once the score has finished filling, scaled to risk.
   void _hapticWhenScored() {
-    if (_hapticFired || _controller.value < 0.6) return;
+    if (_hapticFired || _noScanYet || _controller.value < 0.6) return;
     _hapticFired = true;
     switch (_r.riskLevel) {
       case 'high':
@@ -201,6 +301,34 @@ class _ResultsScreenState extends State<ResultsScreen>
 
   @override
   Widget build(BuildContext context) {
+    if (_noScanYet) {
+      if (_latestLoading) {
+        return _ResultsMessage(
+          isGuest: widget.isGuest,
+          loading: true,
+          message: 'Loading your latest result...',
+        );
+      }
+      if (_latestFailed) {
+        return _ResultsMessage(
+          isGuest: widget.isGuest,
+          message: 'We could not load your latest result.',
+          actionLabel: 'Try Again',
+          onAction: _retryLatest,
+        );
+      }
+      return _ResultsMessage(
+        isGuest: widget.isGuest,
+        icon: Icons.fact_check_outlined,
+        message: 'No results yet',
+        detail: 'Scan a message and your result will appear here.',
+        actionLabel: 'Scan a Message',
+        onAction: () => Navigator.of(
+          context,
+        ).pushReplacement(fadeRoute(CaptureScreen(isGuest: widget.isGuest))),
+      );
+    }
+
     if (widget.analysis != null && _resolvedResult == null) {
       if (_analysisError != null) {
         return Scaffold(
@@ -213,6 +341,7 @@ class _ResultsScreenState extends State<ResultsScreen>
 
       return _AnalyzingResults(isGuest: widget.isGuest);
     }
+
     final String headline;
     final String riskLabel;
     final Color riskColor;
@@ -280,7 +409,7 @@ class _ResultsScreenState extends State<ResultsScreen>
                           ),
                         ),
                         if (_r.scamPercentage != null ||
-                            widget.result == null) ...[
+                            (widget.result == null && _latest == null)) ...[
                           const SizedBox(width: 12),
                           _ScoreBadge(
                             score: _r.scamPercentage ?? 0,
@@ -305,8 +434,8 @@ class _ResultsScreenState extends State<ResultsScreen>
                       animation: _riskLabel,
                       child: Row(
                         children: [
-                          if (widget.monitored != null)
-                            SourceBadge(monitored: widget.monitored!),
+                          if (_monitored != null)
+                            SourceBadge(monitored: _monitored!),
                           const Spacer(),
                           Text(
                             riskLabel,
@@ -534,6 +663,85 @@ class _ResultsScreenState extends State<ResultsScreen>
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Shown instead of a result while the latest scan loads, when there is
+/// none yet, or when loading failed.
+class _ResultsMessage extends StatelessWidget {
+  const _ResultsMessage({
+    required this.isGuest,
+    required this.message,
+    this.detail,
+    this.icon,
+    this.loading = false,
+    this.actionLabel,
+    this.onAction,
+  });
+
+  final bool isGuest;
+  final String message;
+  final String? detail;
+  final IconData? icon;
+  final bool loading;
+  final String? actionLabel;
+  final VoidCallback? onAction;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: const FigmaAppBar(title: 'Results'),
+      drawer: AppDrawer(currentPage: 'Results', isGuest: isGuest),
+      body: FigmaGradientBackground(
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: _SoftCard(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (loading) ...[
+                    const CircularProgressIndicator(),
+                    const SizedBox(height: 16),
+                  ],
+                  if (icon != null) ...[
+                    Icon(icon, size: 56, color: AppColors.primaryBlue),
+                    const SizedBox(height: 12),
+                  ],
+                  Text(
+                    message,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: AppTypography.title,
+                      color: AppColors.primaryBlue,
+                    ),
+                  ),
+                  if (detail != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      detail!,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: AppTypography.body,
+                        height: 1.35,
+                        color: AppColors.text,
+                      ),
+                    ),
+                  ],
+                  if (actionLabel != null) ...[
+                    const SizedBox(height: 16),
+                    ElevatedButton(
+                      onPressed: onAction,
+                      child: Text(actionLabel!),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
         ),
       ),
     );
