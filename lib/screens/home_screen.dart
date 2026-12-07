@@ -112,7 +112,8 @@ class _HomeScreenState extends State<HomeScreen>
   HomeStats _stats = HomeStats.empty;
   StatsRange _range = StatsRange.week;
   StatsSource _source = StatsSource.both;
-  List<SavedScan>? _history; // null until History loads, or if loading failed
+  RangeStats? _rangeStats; // null while loading, or if loading failed
+  int _statsRequest = 0; // lets a newer request replace an older one
 
   // Live Monitoring state comes from the backend, never from local prefs.
   final MonitoringService _monitor = MonitoringService();
@@ -132,7 +133,7 @@ class _HomeScreenState extends State<HomeScreen>
     final key = _cacheKey();
     if (key != null) _stats = HomeStatsCache.peek(key) ?? HomeStats.empty;
     unawaited(_restoreStatsAndRefresh(key));
-    unawaited(_loadHistory());
+    unawaited(_loadRangeStats());
     _autoRefresh = Timer.periodic(
       const Duration(minutes: 2),
       (_) => _loadStats(force: true),
@@ -142,7 +143,7 @@ class _HomeScreenState extends State<HomeScreen>
     _alertSub = PushService.alerts.listen((_) {
       if (mounted) {
         _loadStats(force: true);
-        unawaited(_loadHistory());
+        unawaited(_loadRangeStats());
       }
     });
   }
@@ -168,6 +169,7 @@ class _HomeScreenState extends State<HomeScreen>
           final isPlus = SubscriptionService.isActivePlus(data);
           if (mounted && isPlus != _isPlus) {
             setState(() => _isPlus = isPlus);
+            unawaited(_loadRangeStats());
             if (isPlus) {
               _refreshMonitoring();
               unawaited(PushService.start(_monitor));
@@ -371,20 +373,35 @@ class _HomeScreenState extends State<HomeScreen>
     }
   }
 
+  StatsSource get _effectiveSource => _isPlus ? _source : StatsSource.manual;
+
   void _selectRange(StatsRange r) {
-    setState(() => _range = r);
-    if (_history == null) unawaited(_loadHistory());
+    setState(() {
+      _range = r;
+      _rangeStats = null;
+    });
+    unawaited(_loadRangeStats());
   }
 
-  /// Loads every saved scan. The cards filter them by range and source.
-  Future<void> _loadHistory() async {
+  void _selectSource(StatsSource s) {
+    setState(() {
+      _source = s;
+      _rangeStats = null;
+    });
+    unawaited(_loadRangeStats());
+  }
+
+  /// Asks the backend for the card numbers for the chosen range and source.
+  Future<void> _loadRangeStats() async {
+    final request = ++_statsRequest;
     try {
       final service = widget.scanService ?? (_ownedService ??= ScanService());
-      final history = await service.getScanHistory();
-      if (!mounted) return;
-      setState(() => _history = history);
+      final stats = await service.getScanStats(_range, _effectiveSource);
+      // Ignore the answer if the user changed the filter in the meantime.
+      if (!mounted || request != _statsRequest) return;
+      setState(() => _rangeStats = stats);
     } catch (error) {
-      debugPrint('History for stats failed: $error');
+      debugPrint('Range stats failed: $error');
     }
   }
 
@@ -433,11 +450,7 @@ class _HomeScreenState extends State<HomeScreen>
     final now = DateTime.now();
     final stats = _stats;
     final hasAnyScans = stats.lastCheckedAt != null || stats.weekTotal > 0;
-    final source = _isPlus ? _source : StatsSource.manual;
-    final history = _history;
-    final view = history == null
-        ? null
-        : computeRangeStats(history, _range, now, source: source);
+    final view = _rangeStats;
     String show(int? v, {String suffix = ''}) => v == null ? '-' : '$v$suffix';
     // Attention alerts are Plus-only: non-Plus users never see the flagged count.
     final hasAttention = _isPlus && stats.attention48h > 0;
@@ -477,7 +490,7 @@ class _HomeScreenState extends State<HomeScreen>
           color: AppColors.primaryBlue,
           onRefresh: () async {
             await _loadStats(force: true);
-            await _loadHistory();
+            await _loadRangeStats();
           },
           child: ListView(
             physics: const AlwaysScrollableScrollPhysics(),
@@ -588,7 +601,7 @@ class _HomeScreenState extends State<HomeScreen>
                         value: _source,
                         items: StatsSource.values,
                         labelOf: (s) => s.label,
-                        onChanged: (s) => setState(() => _source = s),
+                        onChanged: _selectSource,
                       ),
                     ],
                     _PillDropdown<StatsRange>(
